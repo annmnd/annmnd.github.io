@@ -12,6 +12,7 @@ site:
 paths:
   originals: "../../images/originals"
   output: "./output"
+  thumbnails: "../../images/thumbnails"
 
 templates:
   daily: "x_daily.txt"
