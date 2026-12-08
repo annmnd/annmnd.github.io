@@ -20,6 +20,7 @@ class DailyPost:
 @dataclass
 class GalleryPost:
     art_id: str
+    image_number: int
 
 
 @dataclass
@@ -109,6 +110,58 @@ def load_config():
 
     with open(config_path, encoding="utf-8") as f:
         return yaml.safe_load(f)
+
+
+def load_image_counts(config):
+    """Load artwork image counts from the master CSV."""
+
+    base = Path(__file__).parent
+    csv_setting = config["paths"].get("master_csv")
+    csv_path = (
+        (base / csv_setting).resolve()
+        if csv_setting
+        else (base.parent / "import" / "annmnd - master.csv").resolve()
+    )
+
+    if not csv_path.is_file():
+        raise RuntimeError(f"Master CSV not found: {csv_path}")
+
+    image_counts = {}
+
+    with open(csv_path, "r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        required = {"id", "image_count"}
+        missing = required - set(reader.fieldnames or [])
+        if missing:
+            raise RuntimeError(
+                "Master CSV is missing required column(s): "
+                + ", ".join(sorted(missing))
+            )
+
+        for row in reader:
+            raw_id = (row.get("id") or "").strip()
+            raw_count = (row.get("image_count") or "").strip()
+            if not raw_id or not raw_count:
+                continue
+
+            # Accept both IDs such as "art0001" and numeric IDs such as "00001".
+            id_match = re.fullmatch(r"(?:art)?0*(\d+)", raw_id, re.IGNORECASE)
+            if not id_match:
+                continue
+
+            try:
+                count = int(raw_count)
+            except ValueError:
+                continue
+
+            if count > 0:
+                image_counts[int(id_match.group(1))] = count
+
+    if not image_counts:
+        raise RuntimeError(f"No valid image_count values found in: {csv_path}")
+
+    print(f"Master CSV   : {csv_path}")
+    return image_counts
 
 
 def get_archive_candidates(config):
@@ -310,7 +363,7 @@ def export_posts(config, schedule, templates):
         )
 
 
-def generate_schedule(config, archives, start_date, end_date):
+def generate_schedule(config, archives, image_counts, start_date, end_date):
 
     base_date = datetime.strptime(
         config["daily"]["start_date"],
@@ -346,7 +399,11 @@ def generate_schedule(config, archives, start_date, end_date):
                     art_number=art_number
                 ),
                 gallery=GalleryPost(
-                    art_id=archives[archive_index]
+                    art_id=archives[archive_index],
+                    image_number=random.randint(
+                        1,
+                        image_counts[int(archives[archive_index][3:])]
+                    )
                 )
             )
         )
@@ -466,6 +523,7 @@ def build_schedule_report(schedule, args):
         lines.append("")
         lines.append("  Gallery")
         lines.append(f"    Art ID : {item.gallery.art_id}")
+        lines.append(f"    Image  : {item.gallery.image_number:02}.webp")
         lines.append("")
 
     lines.append("=" * 50)
@@ -502,7 +560,9 @@ def export_images(config, schedule):
 
         shutil.copy2(daily_src, daily_dst)
 
-        gallery_src = originals / f"{item.gallery.art_id}_01.webp"
+        gallery_src = originals / (
+            f"{item.gallery.art_id}_{item.gallery.image_number:02}.webp"
+        )
         gallery_dst = folder / "gallery.webp"
 
         shutil.copy2(gallery_src, gallery_dst)
@@ -524,7 +584,9 @@ def validate_assets(config, schedule):
         if not daily.exists():
             errors.append(str(daily))
 
-        gallery = originals / f"{item.gallery.art_id}_01.webp"
+        gallery = originals / (
+            f"{item.gallery.art_id}_{item.gallery.image_number:02}.webp"
+        )
 
         if not gallery.exists():
             errors.append(str(gallery))
@@ -661,10 +723,23 @@ def main():
     days = (end_date - start_date).days + 1
 
     archives, used_numbers = select_archives(config, days)
+    image_counts = load_image_counts(config)
+
+    # Fail early if the CSV does not contain a count for a selected archive.
+    missing_counts = [
+        art_id for art_id in archives
+        if int(art_id[3:]) not in image_counts
+    ]
+    if missing_counts:
+        raise RuntimeError(
+            "image_count not found in master CSV for: "
+            + ", ".join(missing_counts)
+        )
 
     schedule = generate_schedule(
         config,
         archives,
+        image_counts,
         start_date,
         end_date
     )

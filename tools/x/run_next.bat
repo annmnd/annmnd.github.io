@@ -1,0 +1,1 @@
+py generate_posts_rand.py --next-week
